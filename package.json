@@ -1,7 +1,7 @@
 {
   "name": "com.cupkekgames.combat.hexgrids",
   "displayName": "CupkekGames Combat Hex Grids",
-  "version": "0.2.13",
+  "version": "0.3.0",
   "author": {
     "name": "CupkekGames",
     "url": "https://www.docs.cupkek.games"
@@ -16,8 +16,8 @@
     "CupkekGames"
   ],
   "dependencies": {
-    "com.cupkekgames.combat": "0.9.7",
-    "com.cupkekgames.hexgrids": "0.1.1",
+    "com.cupkekgames.combat": "0.10.0",
+    "com.cupkekgames.hexgrids": "0.1.2",
     "com.cupkekgames.timesystem": "0.5.0",
     "com.cupkekgames.units": "0.4.3",
     "com.cupkekgames.animations": "0.5.0",

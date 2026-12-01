@@ -16,7 +16,8 @@ namespace CupkekGames.Combat.HexGrids
     /// standing, its target; while it acts it faces the tile its target stood on when the
     /// action began, so its aim holds, and after a dash it keeps facing the way it dashed until
     /// that action is over (a slash-through ends with its back to whom it cut). A navmesh agent
-    /// on the same body is switched off: the grid moves it.
+    /// on the same body is switched off: the grid moves it. A big unit (rings above 0) stands on
+    /// its footprint for good: it never walks, dashes, leaps or is pushed.
     /// </summary>
     public sealed class HexCombatMover : ICombatMover
     {
@@ -38,19 +39,25 @@ namespace CupkekGames.Combat.HexGrids
         private Vector3? _heading;
         private Tween _dash;
         private CancellationTokenRegistration _dashCancel;
+        private readonly int _rings;
 
-        internal HexCombatMover(HexCombatSpace space, CombatUnitView view, int id)
+        internal HexCombatMover(HexCombatSpace space, CombatUnitView view, int id, int rings = 0)
         {
+            if (rings < 0) throw new ArgumentOutOfRangeException(nameof(rings), rings, "A footprint has 0 rings or more.");
             _space = space;
             _view = view;
             _transform = view.transform;
             Id = id;
+            _rings = rings;
 
             if (view.TryGetComponent(out NavMeshAgent agent)) agent.enabled = false;
         }
 
         /// <summary>The unit's id on the board.</summary>
         public int Id { get; }
+
+        /// <summary>The rings of tiles it covers around its own: above 0 it is big and never moves.</summary>
+        public int Rings => _rings;
 
         public CombatUnitView View => _view;
 
@@ -132,6 +139,7 @@ namespace CupkekGames.Combat.HexGrids
         /// <summary>Picks the unit up off the board, freeing its tile; only while its fight is not running.</summary>
         public void Lift()
         {
+            if (_rings > 0) throw new InvalidOperationException($"[HexCombatMover] '{_view.name}' is big ({_rings} rings); it is never lifted.");
             if (!Placed) throw new InvalidOperationException($"[HexCombatMover] '{_view.name}' is not on the field; it cannot be lifted.");
             if (_drive != null) throw new InvalidOperationException($"[HexCombatMover] '{_view.name}' is fighting; lift only before Start or after Stop.");
 
@@ -176,7 +184,7 @@ namespace CupkekGames.Combat.HexGrids
         /// </summary>
         public void Dash(Vector3 offset, float duration, Ease ease, CombatDashMode mode, CancellationToken cancellationToken)
         {
-            if (!Placed) return;
+            if (!Placed || _rings > 0) return;
 
             StopDash();
             Vector3 start = _transform.position;
@@ -207,6 +215,44 @@ namespace CupkekGames.Combat.HexGrids
         }
 
         /// <summary>
+        /// Leaps to the free tile under <paramref name="world"/>: the board has the unit there at
+        /// once (<see cref="HexCombatBoard.Jump"/>), and the model flies there in an arc over
+        /// <paramref name="duration"/> seconds on the unit's time, facing the way it goes; landed,
+        /// it turns to its target. A big unit stays.
+        /// </summary>
+        public void Leap(Vector3 world, float duration, Ease ease, CancellationToken cancellationToken)
+        {
+            if (!Placed || _rings > 0) return;
+
+            StopDash();
+            SetMoving(false);
+            HexCoord tile = Board.Layout.ToHex(world);
+            Vector3 start = _transform.position;
+            Board.Jump(Id, tile);
+            Vector3 end = TileCentre(tile);
+
+            Vector3 way = end - start;
+            way.y = 0f;
+            if (way.sqrMagnitude > 1e-6f) _transform.rotation = Quaternion.LookRotation(way);
+            // An arc a third as high as it is long, a metre at least.
+            float height = Mathf.Max(1f, way.magnitude * 0.35f);
+            _dash = Tween.Custom(0f, 1f, Mathf.Max(0.01f, duration), t =>
+                {
+                    Vector3 at = Vector3.Lerp(start, end, t);
+                    at.y += height * 4f * t * (1f - t);
+                    _transform.position = at;
+                }, ease)
+                .OnComplete(() => _dashCancel.Dispose());
+            _heading = null;
+            _timeBundle?.TimeScaleTween.Add(_dash);
+            _dashCancel = cancellationToken.Register(() =>
+            {
+                StopDash();
+                if (Placed) SnapToTile();
+            });
+        }
+
+        /// <summary>
         /// Pushes the unit away from <paramref name="from"/> (<see cref="HexCombatBoard.Push"/>):
         /// the board has it on its new tile at once and the model slides there over
         /// <paramref name="duration"/>. Returns the tiles it moved.
@@ -227,7 +273,7 @@ namespace CupkekGames.Combat.HexGrids
 
         internal void Place()
         {
-            Board.Place(Id, Board.Layout.ToHex(_transform.position));
+            Board.Place(Id, Board.Layout.ToHex(_transform.position), _rings);
             Placed = true;
             Board.SetReach(Id, _reach);
             Board.SetRooted(Id, _rooted);

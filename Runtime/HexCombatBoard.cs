@@ -12,7 +12,9 @@ namespace CupkekGames.Combat.HexGrids
     /// within its reach; holding, rooted or without a target it stays. Hazard tiles (thorns)
     /// are walked around and never stopped on while a safe tile serves; a unit standing on
     /// one steps off. Areas are tile patterns. Everything walks pieces in id order and paths
-    /// break ties the same way, so the same calls give the same fight.
+    /// break ties the same way, so the same calls give the same fight. A big unit stands on a
+    /// tile and the rings around it (its footprint): it never moves, and distances to it are
+    /// measured to its nearest tile.
     /// </summary>
     public sealed class HexCombatBoard
     {
@@ -30,6 +32,8 @@ namespace CupkekGames.Combat.HexGrids
             public int Reach = 1;
             public bool Holding;
             public bool Rooted;
+            // The rings of tiles it covers around its own (0: one tile).
+            public int Rings;
         }
 
         public const int NoTarget = -1;
@@ -90,20 +94,30 @@ namespace CupkekGames.Combat.HexGrids
         /// Puts a unit on the free open tile nearest <paramref name="near"/> (rings outward,
         /// each ring in its fixed order). Returns the tile.
         /// </summary>
-        public HexCoord Place(int id, HexCoord near)
+        public HexCoord Place(int id, HexCoord near) => Place(id, near, 0);
+
+        /// <summary>
+        /// Puts a unit on the free open tile nearest <paramref name="near"/> whose
+        /// <paramref name="rings"/> rings around it are all open and free too (rings outward,
+        /// each ring in its fixed order). A unit with rings is big: it covers them, is rooted
+        /// for good and never moves. Returns the tile it stands on.
+        /// </summary>
+        public HexCoord Place(int id, HexCoord near, int rings)
         {
             if (_byId.ContainsKey(id)) throw new InvalidOperationException($"Unit {id} is already on the board at {_byId[id].Tile}.");
+            if (rings < 0) throw new ArgumentOutOfRangeException(nameof(rings), rings, "A footprint has 0 rings or more.");
 
+            var footprint = new List<HexCoord>();
             int widest = HexCoord.Distance(near, _field.Center) + _field.Columns + _field.Rows;
             for (int radius = 0; radius <= widest; radius++)
             {
                 HexShapes.Ring(near, radius, _hexes);
                 foreach (HexCoord hex in _hexes)
                 {
-                    if (!_field.IsOpen(hex) || !_occupancy.IsFree(hex, id)) continue;
+                    if (!Fits(id, hex, rings, footprint)) continue;
 
-                    _occupancy.Place(id, hex);
-                    var piece = new Piece { Id = id, Tile = hex, To = hex };
+                    _occupancy.Place(id, hex, rings > 0 ? footprint : null);
+                    var piece = new Piece { Id = id, Tile = hex, To = hex, Rings = rings, Rooted = rings > 0 };
                     int index = 0;
                     while (index < _pieces.Count && _pieces[index].Id < id) index++;
                     _pieces.Insert(index, piece);
@@ -112,8 +126,57 @@ namespace CupkekGames.Combat.HexGrids
                 }
             }
 
-            throw new InvalidOperationException($"The board has no free tile left for unit {id}.");
+            throw new InvalidOperationException($"The board has no free place left for unit {id} ({rings} rings).");
         }
+
+        // Whether a unit of rings fits standing on hex: every tile of its footprint open and free.
+        private bool Fits(int id, HexCoord hex, int rings, List<HexCoord> footprint)
+        {
+            footprint.Clear();
+            HexShapes.Range(hex, rings, footprint);
+            foreach (HexCoord tile in footprint)
+            {
+                if (!_field.IsOpen(tile) || !_occupancy.IsFree(tile, id)) return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>The rings of tiles a unit covers around its own (0: one tile).</summary>
+        public int RingsOf(int id) => Get(id).Rings;
+
+        /// <summary>Every tile a unit takes: its own, then its footprint's.</summary>
+        public void TilesOf(int id, List<HexCoord> results)
+        {
+            Get(id);
+            _occupancy.TilesOf(id, results);
+        }
+
+        /// <summary>
+        /// Puts a unit on <paramref name="tile"/> at once (a leap): any step under way completes
+        /// first. Throws for a big unit (it never moves) and for a tile that is off the field,
+        /// blocked or taken.
+        /// </summary>
+        public void Jump(int id, HexCoord tile)
+        {
+            Finish(id);
+            Piece piece = Get(id);
+            if (piece.Rings > 0) throw new InvalidOperationException($"Unit {id} is big ({piece.Rings} rings); it never moves.");
+            if (tile == piece.Tile) return;
+            if (!IsFree(tile)) throw new InvalidOperationException($"Unit {id} cannot land on {tile}: off the field, blocked or taken.");
+
+            _occupancy.TryReserve(id, tile);
+            _occupancy.CompleteMove(id);
+            piece.Tile = tile;
+            piece.To = tile;
+        }
+
+        /// <summary>
+        /// Hex steps between two tiles less the rings each covers (big units are measured to
+        /// their nearest tile), never below 0.
+        /// </summary>
+        public static int Distance(HexCoord a, int ringsA, HexCoord b, int ringsB) =>
+            Math.Max(0, HexCoord.Distance(a, b) - ringsA - ringsB);
 
         /// <summary>Takes a unit off the board (it fell), freeing its tile and any tile it reserved.</summary>
         public void Remove(int id)
@@ -128,7 +191,13 @@ namespace CupkekGames.Combat.HexGrids
             }
         }
 
-        public int Distance(int a, int b) => HexCoord.Distance(Get(a).Tile, Get(b).Tile);
+        /// <summary>Hex steps between two units, to the nearest tile of a big one.</summary>
+        public int Distance(int a, int b)
+        {
+            Piece pa = Get(a);
+            Piece pb = Get(b);
+            return Distance(pa.Tile, pa.Rings, pb.Tile, pb.Rings);
+        }
 
         /// <summary>
         /// The steps a unit still has to take before <paramref name="target"/> is within
@@ -184,7 +253,12 @@ namespace CupkekGames.Combat.HexGrids
             Get(id).Reach = tiles;
         }
 
-        public void SetRooted(int id, bool rooted) => Get(id).Rooted = rooted;
+        /// <summary>A rooted unit cannot move; a big one stays rooted whatever is asked.</summary>
+        public void SetRooted(int id, bool rooted)
+        {
+            Piece piece = Get(id);
+            piece.Rooted = rooted || piece.Rings > 0;
+        }
 
         /// <summary>Completes a step under way at once (the unit stops or is pushed).</summary>
         public void Finish(int id)
@@ -226,6 +300,7 @@ namespace CupkekGames.Combat.HexGrids
         {
             Finish(id);
             Piece piece = Get(id);
+            if (piece.Rings > 0) return piece.Tile;
             HexShapes.Line(piece.Tile, _layout.ToHex(worldEnd), _hexes);
             HexCoord end = piece.Tile;
             for (int i = 1; i < _hexes.Count; i++)
@@ -260,6 +335,7 @@ namespace CupkekGames.Combat.HexGrids
 
             Finish(id);
             Piece piece = Get(id);
+            if (piece.Rings > 0) return 0;
             int distance = HexCoord.Distance(from, piece.Tile);
             if (distance == 0) return 0;
 
@@ -370,7 +446,20 @@ namespace CupkekGames.Combat.HexGrids
             foreach (HexCoord tile in tiles) _tileSet.Add(tile);
             foreach (Piece piece in _pieces)
             {
-                if (_tileSet.Contains(piece.Tile)) results.Add(piece.Id);
+                if (piece.Rings == 0)
+                {
+                    if (_tileSet.Contains(piece.Tile)) results.Add(piece.Id);
+                    continue;
+                }
+
+                // A big unit once, by any of its tiles.
+                _occupancy.TilesOf(piece.Id, _hexes);
+                foreach (HexCoord tile in _hexes)
+                {
+                    if (!_tileSet.Contains(tile)) continue;
+                    results.Add(piece.Id);
+                    break;
+                }
             }
         }
 
@@ -398,6 +487,8 @@ namespace CupkekGames.Combat.HexGrids
             int id = piece.Id;
             HexCoord from = Destination(piece);
             HexCoord goal = Destination(target);
+            // A big unit is reached at its nearest tile: its rings add to the reach.
+            reach += target.Rings + piece.Rings;
             if (_hazards.Count > 0 && _pathfinder.TryFindPath(_field, from, goal, reach,
                     hex => _occupancy.IsFree(hex, id) && !_hazards.Contains(hex),
                     hex => !_hazards.Contains(hex),

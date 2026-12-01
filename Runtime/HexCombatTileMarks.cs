@@ -5,8 +5,8 @@ using UnityEngine;
 namespace CupkekGames.Combat.HexGrids
 {
     /// <summary>
-    /// Marks each fighting unit's tile (the one it is stepping to while it walks) with a ring
-    /// in its team's colour, so the grid's rules read in play. One mesh, rebuilt every frame
+    /// Marks each fighting unit's tile (the one it is stepping to while it walks; every tile of
+    /// a big unit's footprint) with a ring in its team's colour, so the grid's rules read in play. One mesh, rebuilt every frame
     /// after the units move. Give it a transparent, vertex-coloured material; keep the object
     /// unrotated and unscaled.
     /// </summary>
@@ -32,6 +32,7 @@ namespace CupkekGames.Combat.HexGrids
 
         private Mesh _mesh;
         private readonly List<HexTileStyle> _tiles = new List<HexTileStyle>();
+        private readonly List<HexCoord> _footprint = new List<HexCoord>();
         private readonly List<Vector3> _vertices = new List<Vector3>();
         private readonly List<Color> _vertexColors = new List<Color>();
         private readonly List<int> _triangles = new List<int>();
@@ -65,7 +66,14 @@ namespace CupkekGames.Combat.HexGrids
                 fill.a *= _fillAlpha;
                 Color centre = fill;
                 centre.a = 0f;
-                _tiles.Add(new HexTileStyle(mover.Tile, fill, ring, centre));
+                if (mover.Rings == 0)
+                {
+                    _tiles.Add(new HexTileStyle(mover.Tile, fill, ring, centre));
+                    continue;
+                }
+
+                _space.Board.TilesOf(mover.Id, _footprint);
+                foreach (HexCoord tile in _footprint) _tiles.Add(new HexTileStyle(tile, fill, ring, centre));
             }
 
             HexLayout layout = _space.Board.Layout;

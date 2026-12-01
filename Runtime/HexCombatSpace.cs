@@ -11,7 +11,8 @@ namespace CupkekGames.Combat.HexGrids
     /// tiles, areas as tile patterns (a circle takes the tiles whose centre lies inside it, an
     /// arc the circle's tiles the way to its target, a line the tiles one wide the way to its
     /// target; warnings show exactly those tiles), and units that glide tile to tile
-    /// (<see cref="HexCombatMover"/>).
+    /// (<see cref="HexCombatMover"/>). A big unit (<see cref="CombatUnit.FootprintRings"/>)
+    /// covers the rings of tiles around its own and never moves.
     /// One combat unit is one tile. Every unit steps on fixed ticks: each frame this space
     /// runs the ticks the units' times made due, one tick per unit in turn, in the order they
     /// started, so the same fight plays out the same at any frame rate or speed.
@@ -91,9 +92,16 @@ namespace CupkekGames.Combat.HexGrids
             int ia = IdOf(a);
             int ib = IdOf(b);
             if (ia == HexCombatBoard.NoTarget || ib == HexCombatBoard.NoTarget) return float.PositiveInfinity;
-            float straight = Mathf.Sqrt(HexCoord.StraightDistanceSquared(Board.TileOf(ia), Board.TileOf(ib)));
-            return Board.Distance(ia, ib) + 0.001f * straight;
+            return Measure(Board.TileOf(ia), Board.RingsOf(ia), Board.TileOf(ib), Board.RingsOf(ib));
         }
+
+        /// <summary>
+        /// <see cref="Distance"/>'s rule on tiles: hex steps (to the nearest tile of a big unit),
+        /// plus a thousandth of the straight-line distance between the tiles. A game asks it of
+        /// a field it only imagines (a preview while a unit is carried) and gets the fight's answer.
+        /// </summary>
+        public static float Measure(HexCoord a, int ringsA, HexCoord b, int ringsB) =>
+            HexCombatBoard.Distance(a, ringsA, b, ringsB) + 0.001f * Mathf.Sqrt(HexCoord.StraightDistanceSquared(a, b));
 
         /// <summary>A unit acts only standing on its tile: mid-glide nothing is in its range yet.</summary>
         public override bool InRange(CombatUnit caster, CombatUnit target, float range)
@@ -238,6 +246,68 @@ namespace CupkekGames.Combat.HexGrids
 
         public override float ToWorld(float units) => units * Board.Layout.Spacing;
 
+        /// <summary>
+        /// Across the field's columns, from the unit's half toward the other: the half is the
+        /// side of the middle column its tile is on (its body's, while lifted); on the middle
+        /// column, the way its opponents stand.
+        /// </summary>
+        public override Vector3 Forward(CombatUnit unit)
+        {
+            if (unit?.View == null) throw new ArgumentNullException(nameof(unit));
+
+            HexCoord tile = TryGetTile(unit, out HexCoord standing) ? standing : Board.Layout.ToHex(unit.View.transform.position);
+            HexLayout layout = Board.Layout;
+            Vector3 across = layout.ToWorld(HexField.FromOffset(1, 0)) - layout.ToWorld(HexField.FromOffset(0, 0));
+            across.y = 0f;
+            across.Normalize();
+
+            int middle = (Board.Field.Columns - 1) / 2;
+            HexField.ToOffset(tile, out int column, out _);
+            if (column > middle) return -across;
+            if (column < middle) return across;
+
+            int lean = 0;
+            foreach (HexCombatMover mover in _moverOrder)
+            {
+                CombatUnit other = mover.View.CombatUnit;
+                if (!mover.Placed || other == null || other == unit || other.IsAllyOf(unit)) continue;
+                HexField.ToOffset(Board.TileOf(mover.Id), out int otherColumn, out _);
+                lean += Math.Sign(otherColumn - middle);
+            }
+
+            return lean >= 0 ? across : -across;
+        }
+
+        public override bool TryGetLanding(CombatUnit mover, CombatUnit target, CombatLanding landing, out Vector3 world)
+        {
+            world = default;
+            int it = IdOf(target);
+            if (it == HexCombatBoard.NoTarget || !TryGetTile(mover, out HexCoord from)) return false;
+            if (!TryGetLanding(from, Forward(mover), Board.TileOf(it), Board.RingsOf(it), landing, Board.IsFree, out HexCoord tile)) return false;
+
+            world = Board.Layout.ToWorld(tile);
+            return true;
+        }
+
+        /// <summary>
+        /// The landing rule on a field the caller describes (<see cref="HexLandings.TryLand"/>):
+        /// the leaper's tile <paramref name="from"/> and <paramref name="forward"/>
+        /// (<see cref="Forward"/>), the target's tile and rings, and which tiles are free. Behind
+        /// takes the free tile beside the target furthest along <paramref name="forward"/>;
+        /// Beside, the one nearest <paramref name="from"/>. The first ring around the target is
+        /// tried first, then the next.
+        /// </summary>
+        public bool TryGetLanding(HexCoord from, Vector3 forward, HexCoord target, int targetRings, CombatLanding landing,
+            Func<HexCoord, bool> isFree, out HexCoord tile)
+        {
+            HexLayout layout = Board.Layout;
+            Vector3 targetWorld = layout.ToWorld(target);
+            Func<HexCoord, float> score = landing == CombatLanding.Behind
+                ? hex => Vector3.Dot(layout.ToWorld(hex) - targetWorld, forward)
+                : hex => -HexCoord.StraightDistanceSquared(hex, from);
+            return HexLandings.TryLand(target, isFree, score, targetRings + 2, out tile);
+        }
+
         public override ICombatMover CreateMover(CombatUnitView view)
         {
             if (view == null) throw new ArgumentNullException(nameof(view));
@@ -251,7 +321,9 @@ namespace CupkekGames.Combat.HexGrids
                 _moverOrder.Remove(previous);
             }
 
-            var mover = new HexCombatMover(this, view, _nextId++);
+            // A big unit (a boss) covers its rings for good; a body without a unit is one tile.
+            int rings = view.CombatUnit?.FootprintRings ?? 0;
+            var mover = new HexCombatMover(this, view, _nextId++, rings);
             _movers[view] = mover;
             _byId[mover.Id] = mover;
             _moverOrder.Add(mover);
