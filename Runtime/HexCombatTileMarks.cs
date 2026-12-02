@@ -7,8 +7,9 @@ namespace CupkekGames.Combat.HexGrids
     /// <summary>
     /// Marks each fighting unit's tile (the one it is stepping to while it walks; every tile of
     /// a big unit's footprint) with a ring in its team's colour, so the grid's rules read in play. One mesh, rebuilt every frame
-    /// after the units move. Give it a transparent, vertex-coloured material; keep the object
-    /// unrotated and unscaled.
+    /// after the units move. <see cref="Opacity"/> fades every ring at once (a game can hide them
+    /// while other paint reads on the field). Give it a transparent, vertex-coloured material;
+    /// keep the object unrotated and unscaled.
     /// </summary>
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
     public class HexCombatTileMarks : MonoBehaviour
@@ -30,6 +31,14 @@ namespace CupkekGames.Combat.HexGrids
         [Tooltip("A soft fill inside the ring: its alpha at the ring, as a share of the ring colour's (0: no fill). It fades to nothing at the tile's centre.")]
         [SerializeField, Range(0f, 1f)] private float _fillAlpha = 0f;
 
+        /// <summary>Every ring's and fill's share of its colour, 0 to 1 (1 by default); at 0 nothing is drawn.</summary>
+        public float Opacity
+        {
+            get => _opacity;
+            set => _opacity = Mathf.Clamp01(value);
+        }
+
+        private float _opacity = 1f;
         private Mesh _mesh;
         private readonly List<HexTileStyle> _tiles = new List<HexTileStyle>();
         private readonly List<HexCoord> _footprint = new List<HexCoord>();
@@ -57,11 +66,13 @@ namespace CupkekGames.Combat.HexGrids
         private void LateUpdate()
         {
             _tiles.Clear();
-            foreach (HexCombatMover mover in _space.Movers)
+            // At no opacity the mesh is built empty: nothing drawn.
+            if (_opacity > 0f) foreach (HexCombatMover mover in _space.Movers)
             {
                 CombatUnit unit = mover.View.CombatUnit;
                 if (!mover.Placed || unit == null) continue;
                 Color ring = _teamColors[Mathf.Clamp(unit.TeamId, 0, _teamColors.Length - 1)];
+                ring.a *= _opacity;
                 Color fill = ring;
                 fill.a *= _fillAlpha;
                 Color centre = fill;
